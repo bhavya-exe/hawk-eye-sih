@@ -1,0 +1,167 @@
+################################################################################
+# VULNERABILITY SCANNER - DOCKER COMPOSE
+# 
+# Services:
+#   - Redis: Job queue, caching
+#   - Elasticsearch: Search and indexing
+#   - Security Scanner: All scanning tools (Nuclei, Nmap, etc.)
+#   - OpenVAS: Enterprise vulnerability scanning (optional)
+#
+# Usage:
+#   Start all:        docker-compose up -d
+#   Start minimal:    docker-compose up -d redis elasticsearch
+#   Start scanner:    docker-compose up -d scanner
+#   Start OpenVAS:    docker-compose --profile full up -d openvas
+#   Dev mode:         docker-compose --profile dev up -d scanner-dev
+################################################################################
+
+services:
+  # ===========================================================================
+  # REDIS - Job Queue & Caching (~30MB)
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: vuln-scanner-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: >
+      redis-server 
+      --appendonly yes 
+      --maxmemory 128mb 
+      --maxmemory-policy allkeys-lru
+      --save 60 1
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ===========================================================================
+  # ELASTICSEARCH - Search & Indexing (~500MB)
+  # ===========================================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: vuln-scanner-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms256m -Xmx256m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ===========================================================================
+  # SECURITY SCANNER - All scanning tools (Production)
+  # ===========================================================================
+  scanner:
+    image: security-scanner:latest
+    container_name: security-scanner
+    restart: unless-stopped
+    ports:
+      - "8080:8080"  # Exploit API Server
+    environment:
+      - OPENVAS_HOST=openvas
+      - OPENVAS_PORT=9390
+      - OPENVAS_USERNAME=admin
+      - OPENVAS_PASSWORD=admin
+    volumes:
+      - scanner_results:/scanner/results
+      - scanner_reports:/scanner/reports
+    working_dir: /scanner
+    depends_on:
+      - redis
+    profiles:
+      - tools
+
+  # ===========================================================================
+  # SECURITY SCANNER - Development mode (mounts local files)
+  # Changes to Python files reflect immediately without rebuild
+  # ===========================================================================
+  scanner-dev:
+    image: security-scanner:latest
+    container_name: security-scanner-dev
+    restart: unless-stopped
+    ports:
+      - "8080:8080"  # Exploit API Server
+    environment:
+      - OPENVAS_HOST=openvas
+      - OPENVAS_PORT=9390
+      - OPENVAS_USERNAME=admin
+      - OPENVAS_PASSWORD=admin
+    volumes:
+      - scanner_results:/scanner/results
+      - scanner_reports:/scanner/reports
+      # Mount local Python files for live development
+      - ./nuclei_scanner.py:/scanner/nuclei_scanner.py:ro
+      - ./nmap_wrapper.py:/scanner/nmap_wrapper.py:ro
+      - ./nikto_scanner.py:/scanner/nikto_scanner.py:ro
+      - ./wapiti_scanner.py:/scanner/wapiti_scanner.py:ro
+      - ./masscan_wrapper.py:/scanner/masscan_wrapper.py:ro
+      - ./rustscan_wrapper.py:/scanner/rustscan_wrapper.py:ro
+      - ./subfinder_wrapper.py:/scanner/subfinder_wrapper.py:ro
+      - ./httpx_wrapper.py:/scanner/httpx_wrapper.py:ro
+      - ./trivy_wrapper.py:/scanner/trivy_wrapper.py:ro
+      - ./openvas_wrapper_simple.py:/scanner/openvas_wrapper_simple.py:ro
+      - ./passive_recon_v2.py:/scanner/passive_recon_v2.py:ro
+      - ./naabu_wrapper.py:/scanner/naabu_wrapper.py:ro
+      - ./unified_exploit_scraper.py:/scanner/unified_exploit_scraper.py:ro
+      - ./exploit_api.py:/scanner/exploit_api.py:ro
+      - ./utils.py:/scanner/utils.py:ro
+      - ./result_sender.py:/scanner/result_sender.py:ro
+    working_dir: /scanner
+    depends_on:
+      - redis
+    profiles:
+      - dev
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - AI_API_PORT=8081
+      - EXPLOIT_API_URL=http://scanner:8080
+      - SCANNER_API_URL=http://host.docker.internal:3000
+    volumes:
+      - scanner_results:/scanner/results
+      - ./ai_pipeline:/scanner/ai_pipeline:ro
+      - ./ai_api.py:/scanner/ai_api.py:ro
+      - ./result_sender.py:/scanner/result_sender.py:ro
+    working_dir: /scanner
+    command: python ai_api.py
+    depends_on:
+      - redis
+    profiles:
+      - ai
+
+  # ===========================================================================
+  # OPENVAS - Enterprise Vulnerability Scanner (Optional, ~6GB)
+  # Web UI: https://localhost:9390 (admin/admin)
+  # ===========================================================================
+  openvas:
+    image: immauss/openvas:latest
+    container_name: openvas-gvm
+    restart: unless-stopped
+    ports:
+      - "9390:9390"
+      - "443:443"
+    environment:
+      - USERNAME=admin
+      - PASSWORD=admin
+    volumes:
+      - openvas_data:/data
+    profiles:
+      - full
+
+volumes:
+  redis_data:
+  elasticsearch_data:
+  scanner_results:
+  scanner_reports:
+  openvas_data:
